@@ -1,0 +1,5 @@
+- insert:
+    - id: work-preferences
+      name: dsh-work-preferences
+      config:
+        instructions: ''
