@@ -802,6 +802,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { inject: ['slots', 'locale', 'remote', 'remote.settings'], apply }
+    return { inject: ['slots', 'locale', 'remote', 'remote:settings'], apply }
   },
 })

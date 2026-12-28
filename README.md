@@ -36,7 +36,7 @@
 - **长度**：最多 10,000 个 UTF-16 码元（与浏览器 `maxLength` 一致）。界面和服务端 schema 都限制长度。
 - **原文保留**：保存时保留用户原文；仅在生成提示词副本时统一换行并去掉首尾空白。
 - **只读 / 冲突**：设置层报告只读时文本框不可编辑；保存冲突或失败时保留草稿，并自动重新读取 revision，下一次保存即可重试。窗口重新获得焦点时会在不覆盖草稿的前提下同步最新已保存内容。
-- **兼容性**：要求 DSH `^0.3.0-rc.5`。界面只使用宿主注入的 `remote.settings`、`slots`、`locale` 和主题 token，不依赖其他第三方插件。
+- **兼容性**：v1.1.0 起要求 DSH `^0.4.0-rc.1`（DSH 0.4 的关联服务注入键为 `remote:settings`）；v1.0.0 仅支持 `^0.3.0-rc.5`。界面只使用宿主注入的 `remote:settings`、`slots`、`locale` 和主题 token，不依赖其他第三方插件。
 
 ## 文件结构
 
@@ -45,7 +45,7 @@
 | `index.js` | 宿主入口：注册系统提示词 section（name `work-preferences:instructions`，order 900） |
 | `prompt.js` | 纯函数：提示词包装与文本规范化 |
 | `config.js` | Schemastery 配置 schema（`instructions`，最长 10000，volatile） |
-| `client.js` | 设置页、导航图标与中英文文案；通过 `remote.settings.describe/update` 读写 |
+| `client.js` | 设置页、导航图标与中英文文案；注入 `remote:settings`，通过 `remote.settings.describe/update` 读写 |
 | `cordis.patch.yml` | 向 profile 插入配置行 `work-preferences` |
 | `locale/*.json` | 插件市场 / 插件详情的本地化元数据 |
 | `icon.svg` | 36×36 原创文档图标 |
@@ -57,10 +57,12 @@
 
 ## 验证
 
-本项目已在真实 DSH `0.3.0-rc.5` 桌面端验证：
+本项目已在真实 DSH 桌面端验证：
 
-- 设置入口、导航图标、浅色 / 深色主题下的布局与文案均正常；深色模式使用 DSH 主题 token，不写死用户外观设置。
-- 已验证按钮保存、`Ctrl + Enter` 保存、**还原** 放弃草稿，以及超过 10,000 字符的输入被限制到边界值。
-- 保存后，下一次模型请求的系统提示词中出现 `work-preferences:instructions`（order 900）。再次修改并保存后，同一对话无需重启、无需重载插件或新开会话，即收到替换后的偏好；清空保存后，旧指令立即停用并产生移除通知。
+- **DSH 0.4.0-rc.1（v1.1.0）**：插件管理显示「工作任务偏好指令 v1.1.0 · 运行中」，无兼容性警告；设置页可正常打开并读取已保存的真实偏好；插件重新启用后，下一次模型请求即注入 `work-preferences:instructions` 段落，无需重启。
+- **DSH 0.3.0-rc.5（v1.0.0）**：
+  - 设置入口、导航图标、浅色 / 深色主题下的布局与文案均正常；深色模式使用 DSH 主题 token，不写死用户外观设置。
+  - 已验证按钮保存、`Ctrl + Enter` 保存、**还原** 放弃草稿，以及超过 10,000 字符的输入被限制到边界值。
+  - 保存后，下一次模型请求的系统提示词中出现 `work-preferences:instructions`（order 900）。再次修改并保存后，同一对话无需重启、无需重载插件或新开会话，即收到替换后的偏好；清空保存后，旧指令立即停用并产生移除通知。
+- **从 v1.0.0 升级**：旧进程仍按 v1.0.0 的 `engines.dsh` 拒绝加载；在本地 bundle 的 `package.json` 中修正版本要求与 `remote:settings` 注入，再通过插件管理重新启用 bundle（`dsh-work-preferences`）后恢复运行。
 - 纯函数测试：`node .\tests\prompt.test.mjs`（直接运行测试文件；部分受限环境不允许 `node --test` 启动子进程），当前 7 项全部通过。
-- 交付时测试用偏好已清空，DSH 外观已恢复为验证前的浅色主题。
