@@ -1,0 +1,3 @@
+- insert:
+    - id: wp-ci-assemble-probe
+      name: dsh-work-preferences-ci-probe

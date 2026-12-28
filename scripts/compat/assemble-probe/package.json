@@ -1,0 +1,17 @@
+{
+  "name": "dsh-work-preferences-ci-probe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CI-only probe that asks the live DSH host to assemble the current system prompt. Never installed in a user profile by the plugin.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "name": "dsh-work-preferences",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Save standing work-task preferences once and apply them automatically to every future task in DeepSeek Harness.",
   "type": "module",
@@ -17,6 +17,8 @@
     "prompt.js",
     "config.js",
     "client.js",
+    "history.js",
+    "diagnostics.js",
     "cordis.patch.yml",
     "icon.svg",
     "locale",
