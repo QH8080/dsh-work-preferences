@@ -1,0 +1,146 @@
+name: DSH compatibility
+
+on:
+  schedule:
+    # Daily at 02:17 UTC (10:17 Beijing time).
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dsh_version:
+        description: 'Exact @deepseek-ai/dsh version to test (optional; the minimum supported version is always included)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+# Serialize scheduled and manual runs so two jobs cannot create or close the
+# same per-version tracking issue at the same time.
+concurrency:
+  group: dsh-compat
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.versions.outputs.matrix }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
+      - name: Resolve minimum, stable, prerelease or requested DSH versions
+        id: versions
+        env:
+          REQUESTED_DSH_VERSION: ${{ inputs.dsh_version }}
+        run: node scripts/compat/resolve-versions.mjs
+
+  real-load:
+    name: DSH ${{ matrix.version }} real load
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
+    env:
+      DSH_VERSION_UNDER_TEST: ${{ matrix.version }}
+      # Used by the issue report step to give each version one tracking issue.
+      COMPAT_ISSUE_TITLE: DSH ${{ matrix.version }} compatibility failure
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
+      - name: Install official DSH release under test
+        run: npm install --global '@deepseek-ai/dsh@${{ matrix.version }}'
+
+      - name: Install Playwright for the browser smoke test
+        run: |
+          # --legacy-peer-deps keeps npm from trying to resolve this plugin's
+          # peer dependency against the runner's global DSH installation.
+          npm install --no-save --no-package-lock --legacy-peer-deps playwright@1.56.1
+          npx playwright install --with-deps chromium
+
+      - name: Run manifest validation and unit tests
+        run: |
+          node scripts/ci/validate-package.mjs
+          node tests/prompt.test.mjs
+          node tests/history.test.mjs
+          node tests/diagnostics.test.mjs
+
+      - name: Real DSH load, settings UI and system prompt assembly smoke
+        run: node scripts/compat/smoke.mjs
+
+      - name: Upload sanitized failure report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-compat-failure-${{ strategy.job-index || matrix.version }}
+          path: compat-artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Ensure tracking label exists
+        if: failure() || success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh label create dsh-compat --color FBCA04 --description 'DSH release compatibility tracking' || true
+
+      - name: Open or update compatibility issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title="$COMPAT_ISSUE_TITLE"
+          marker="<!-- dsh-compat-version: ${{ matrix.version }} -->"
+          report="$(cat compat-artifacts/failure.txt 2>/dev/null || true)"
+          if [ -z "$report" ]; then report="The workflow failed before the smoke test could write a report. Check the failed job log."; fi
+          existing="$(gh issue list --label dsh-compat --state open --limit 100 --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1 || true)"
+          {
+            echo "$marker"
+            echo "Automated workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo ""
+            echo '```text'
+            echo "$report"
+            echo '```'
+            echo ""
+            echo "Minimum supported DSH version is \`0.4.0-rc.1\`. Check the compatibility workflow, the DSH release notes, \`engines.dsh\`, and client service injection keys before updating the plugin."
+          } > issue-body.md
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file issue-body.md
+            gh issue edit "$existing" --title "$title" >/dev/null
+          else
+            gh issue create --title "$title" --label dsh-compat --body-file issue-body.md
+          fi
+
+      - name: Close compatibility issue after a successful run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          existing="$(gh issue list --label dsh-compat --state open --limit 100 --json number,title --jq ".[] | select(.title == \"$COMPAT_ISSUE_TITLE\") | .number" | head -n 1 || true)"
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "DSH ${{ matrix.version }} passed the automated real-load compatibility smoke test: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
