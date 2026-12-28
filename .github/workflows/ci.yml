@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
+      - name: Validate package manifest and files
+        run: node scripts/ci/validate-package.mjs
+
+      - name: Syntax-check JavaScript files
+        run: |
+          for file in index.js prompt.js config.js history.js diagnostics.js client.js; do
+            node --check "$file"
+          done
+          node --check scripts/ci/validate-package.mjs
+          node --check scripts/compat/resolve-versions.mjs
+          node --check scripts/compat/smoke.mjs
+          node --check scripts/compat/assemble-probe/index.js
+
+      - name: Run unit tests
+        run: |
+          node tests/prompt.test.mjs
+          node tests/history.test.mjs
+          node tests/diagnostics.test.mjs
