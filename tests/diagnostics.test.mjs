@@ -1,96 +1,120 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createInjectionProbe } from '../diagnostics.js'
+import { createInjectionProbe, userMessageText } from '../diagnostics.js'
+import { normalizeRecordsState, selectRecordsInjection } from '../records.js'
+import { buildPreferencesSection } from '../prompt.js'
+import { textFingerprint } from '../history.js'
 
-const registered = { sectionRegistered: true }
+const state = normalizeRecordsState({ version: 1, nextId: 3, records: [
+  { id: 'rec:1', title: '通用', content: 'always', mode: 'universal' },
+  { id: 'rec:2', title: '计算', content: 'math only', mode: 'keywords', keywords: ['计算'] },
+] })
+const reg = { sectionRegistered: true }
+const msg = (id, text, kind = 'user') => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind } })
+const event = (id, text, kind = 'user') => ({ agent: { id: 'agent:1' }, message: msg(id, text, kind) })
+const actual = (prompt) => buildPreferencesSection((prompt.includes('计算') ? '### 通用\nalways\n\n### 计算\nmath only' : '### 通用\nalways'))
 
-test('self-check is honest: saved text without a matching assembly read waits, never green', () => {
-  let clock = 100
-  const probe = createInjectionProbe({ now: () => clock })
-  const initial = probe.status('first preference', registered)
-  assert.equal(initial.state, 'waiting')
-  assert.equal(initial.lastRead, null)
-  assert.equal(initial.chars, 'first preference'.length)
-
-  clock = 200
-  probe.read('first preference')
-  const green = probe.status('first preference', registered)
-  assert.equal(green.state, 'active')
-  assert.equal(green.lastRead.at, 200)
-  assert.equal(green.lastRead.hash, green.currentHash)
-  assert.equal(green.lastRead.matchesCurrent, true)
-  assert.equal(green.generation, initial.generation, 'merely checking status must not advance the generation')
+test('userMessageText takes only text blocks and noteClaimed ignores non-user sources', () => {
+  assert.equal(userMessageText(msg('a', 'hello')), 'hello')
+  assert.equal(userMessageText({ content: [{ type: 'image' }, { type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }), 'a\nb')
+  const p = createInjectionProbe({ now: () => 10 })
+  assert.equal(p.noteClaimed(event('a', 'hello', 'system-reminder')), null)
+  assert.equal(p.noteClaimed({ agent: { id: 'agent:1' }, message: { role: 'user', content: 'x', source: { kind: 'tool' } } }), null)
+  assert.equal(p.noteClaimed(event('a', 'hello')).text, 'hello')
 })
 
-test('a change after a read goes back to waiting until the new value is read', () => {
-  const probe = createInjectionProbe({ now: () => 10 })
-  probe.read('old')
-  assert.equal(probe.status('old', registered).state, 'active')
-  const changed = probe.status('new wording', registered)
-  assert.equal(changed.state, 'waiting')
-  assert.equal(changed.lastRead.matchesCurrent, false)
-  assert.equal(changed.lastRead.hash, probe.status('old', registered).lastRead.hash)
-
-  probe.read('new wording')
-  assert.equal(probe.status('new wording', registered).state, 'active')
+test('self-check waits before a new request reads the expected injection', () => {
+  const p = createInjectionProbe({ now: () => 100 })
+  // With no claimed user turn, only universal rules are expected; no read yet.
+  assert.equal(p.status(state, reg).state, 'waiting')
+  const e = p.noteClaimed(event('a', '计算这个'))
+  assert.equal(p.status(state, reg).state, 'waiting')
+  const sel = p.read(selectRecordsInjection(state, '计算这个'), e, actual('计算这个'))
+  assert.equal(sel.injectedChars > sel.savedChars, true)
+  const after = p.status(state, reg)
+  assert.equal(after.state, 'active')
+  assert.equal(after.lastRead.matchesCurrent, true)
+  assert.deepEqual(after.matchedRules, ['rec:1', 'rec:2'])
+  assert.equal(after.lastRead.injectedChars, after.chars)
 })
 
-test('A -> B -> A never reuses an old read as proof for the new A', () => {
-  const probe = createInjectionProbe({ now: () => 20 })
-  probe.read('A')
-  assert.equal(probe.status('A', registered).state, 'active')
-  probe.read('B')
-  assert.equal(probe.status('B', registered).state, 'active')
-  assert.equal(probe.status('A', registered).state, 'waiting')
-  probe.read('A')
-  assert.equal(probe.status('A', registered).state, 'active')
+test('a new user turn or changed saved rules requires a fresh read', () => {
+  const p = createInjectionProbe({ now: () => 100 })
+  let e = p.noteClaimed(event('a', '计算'))
+  p.read(selectRecordsInjection(state, '计算'), e, actual('计算'))
+  assert.equal(p.status(state, reg).state, 'active')
+  e = p.noteClaimed(event('b', '普通聊天'))
+  const waiting = p.status(state, reg)
+  assert.equal(waiting.state, 'waiting')
+  assert.equal(waiting.stateReason, 'new-prompt')
+  assert.deepEqual(waiting.matchedRules, ['rec:1'])
+  p.read(selectRecordsInjection(state, '普通聊天'), e, actual('普通聊天'))
+  assert.equal(p.status(state, reg).state, 'active')
+  const changed = normalizeRecordsState({ version: 1, nextId: 4, records: [...state.records, { id: 'rec:3', title: '新', content: 'new', mode: 'universal' }] })
+  assert.equal(p.status(changed, reg).state, 'waiting')
 })
 
-test('clearing is off and removes read evidence; re-enabling waits for a fresh read', () => {
-  const probe = createInjectionProbe({ now: () => 30 })
-  probe.read('A')
-  assert.equal(probe.status('A', registered).state, 'active')
-  probe.read('')
-  const off = probe.status('', registered)
-  assert.equal(off.state, 'off')
-  assert.equal(off.lastRead, null)
-  assert.equal(probe.status('A', registered).state, 'waiting', 'old generation must not look fresh')
-  probe.read('A')
-  assert.equal(probe.status('A', registered).state, 'active')
+test('unmatched keyword-only preference is normal off, not waiting or error; re-enable waits', () => {
+  const p = createInjectionProbe({ now: () => 100 })
+  const only = normalizeRecordsState({ version: 1, nextId: 2, records: [{ id: 'rec:1', title: '条件', content: 'secret', mode: 'keywords', keywords: ['hit'] }] })
+  let e = p.noteClaimed(event('a', '没有关键词'))
+  assert.equal(p.status(only, reg).state, 'off')
+  assert.equal(p.status(only, reg).stateReason, 'unmatched')
+  e = p.noteClaimed(event('b', 'hit here'))
+  p.read(selectRecordsInjection(only, 'hit here'), e, buildPreferencesSection('### 条件\nsecret'))
+  assert.equal(p.status(only, reg).state, 'active')
+  e = p.noteClaimed(event('c', 'miss again'))
+  assert.equal(p.status(only, reg).state, 'off')
+  assert.equal(p.status(only, reg).lastRead, null)
+  e = p.noteClaimed(event('d', 'hit again'))
+  assert.equal(p.status(only, reg).state, 'waiting')
 })
 
-test('missing registration or a registration error is reported as an error, even when empty', () => {
-  const probe = createInjectionProbe({ now: () => 40 })
-  probe.read('A')
-  const missing = probe.status('A', {})
-  assert.equal(missing.state, 'error')
-  assert.equal(missing.sectionRegistered, false)
-  assert.match(missing.error, /not-registered/)
-  assert.equal(probe.status('', {}).state, 'error')
-  const failed = probe.status('A', { sectionRegistered: true, registrationError: 'boom' })
-  assert.equal(failed.state, 'error')
-  assert.equal(failed.error, 'boom')
-  assert.equal(probe.status('A', { sectionRegistered: false }).state, 'error')
+test('empty content is off and missing or failed registration is always error', () => {
+  const empty = normalizeRecordsState({ version: 1, nextId: 1, records: [] })
+  const p = createInjectionProbe({ now: () => 100 })
+  assert.equal(p.status(empty, reg).state, 'off')
+  assert.equal(p.status(empty, { sectionRegistered: false }).state, 'error')
+  assert.equal(p.status(empty, { sectionRegistered: true, registrationError: 'boom' }).state, 'error')
+  const e = p.noteClaimed(event('a', 'hi'))
+  p.read(selectRecordsInjection(empty, 'hi'), e, '')
+  assert.equal(p.status(empty, { sectionRegistered: false }).state, 'error')
+  assert.equal(p.status(empty, { sectionRegistered: false }).stateReason, 'registration')
 })
 
-test('fingerprints compare normalized prompt content, not raw surrounding whitespace', () => {
-  const probe = createInjectionProbe({ now: () => 50 })
-  probe.read('  line one\r\nline two  ')
-  probe.observe('line one\nline two')
-  const status = probe.status('line one\nline two', registered)
-  assert.equal(status.state, 'active')
-  assert.equal(status.chars, 'line one\nline two'.length)
+test('evidence compares exactly what was read, not the whole saved text', () => {
+  const p = createInjectionProbe({ now: () => 100 })
+  const e = p.noteClaimed(event('a', '普通'))
+  const text = '### 通用\nalways'
+  p.read(selectRecordsInjection(state, '普通'), e, buildPreferencesSection(text))
+  let s = p.status(state, reg)
+  assert.equal(s.state, 'active')
+  assert.equal(s.lastRead.savedChars, 'always'.length + 'math only'.length)
+  assert.equal(s.lastRead.injectedChars, text.length)
+  assert.equal(s.lastRead.hash, textFingerprint(buildPreferencesSection(text)))
+  p.read(selectRecordsInjection(state, '普通'), e, buildPreferencesSection(text + '\nchanged'))
+  s = p.status(state, reg)
+  assert.equal(s.state, 'waiting')
+  assert.equal(s.lastRead.matchesCurrent, false)
 })
 
-test('read records the time, chars and fingerprint of exactly what was read', () => {
-  let clock = 1
-  const probe = createInjectionProbe({ now: () => clock })
-  probe.observe('   spaced text   ')
-  clock = 777
-  probe.read('   spaced text   ')
-  const status = probe.status('   spaced text   ', registered)
-  assert.equal(status.lastRead.at, 777)
-  assert.equal(status.lastRead.chars, 'spaced text'.length)
-  assert.equal(status.lastRead.hash.length, 64)
-  assert.equal(status.currentHash, status.lastRead.hash)
+test('a separate agent does not inherit another agent read evidence', () => {
+  const p = createInjectionProbe({ now: () => 100 })
+  const e = p.noteClaimed(event('a', '计算'))
+  p.read(selectRecordsInjection(state, '计算'), e, actual('计算'))
+  assert.equal(p.status(state, reg).state, 'active')
+  const e2 = p.noteClaimed({ agent: { id: 'agent:2' }, message: msg('b', '计算') })
+  p.read(selectRecordsInjection(state, '计算'), e2, actual('计算'))
+  assert.equal(p.status(state, reg).state, 'active')
+  p.noteClaimed(event('c', '普通'))
+  assert.equal(p.status(state, reg).state, 'waiting')
+})
+
+test('reload backfill exposes the current read evidence without a new claimed event', () => {
+  const p = createInjectionProbe({ now: () => 100 })
+  const entry = p.backfill('agent:1', [msg('a', 'hello')])
+  assert.ok(entry)
+  p.read(selectRecordsInjection(state, 'hello'), entry, actual('hello'))
+  assert.equal(p.status(state, reg).state, 'active')
+  assert.deepEqual(p.status(state, reg).lastRead.matchedRules, ['rec:1'])
 })

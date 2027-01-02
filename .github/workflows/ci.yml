@@ -26,7 +26,7 @@ jobs:
 
       - name: Syntax-check JavaScript files
         run: |
-          for file in index.js prompt.js config.js history.js diagnostics.js client.js; do
+          for file in index.js prompt.js routing.js config.js history.js diagnostics.js records.js undo.js client.js; do
             node --check "$file"
           done
           node --check scripts/ci/validate-package.mjs
@@ -38,4 +38,7 @@ jobs:
         run: |
           node tests/prompt.test.mjs
           node tests/history.test.mjs
+          node tests/routing.test.mjs
           node tests/diagnostics.test.mjs
+          node tests/records.test.mjs
+          node tests/undo.test.mjs

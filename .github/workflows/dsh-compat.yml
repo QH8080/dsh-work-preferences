@@ -85,6 +85,9 @@ jobs:
           node tests/prompt.test.mjs
           node tests/history.test.mjs
           node tests/diagnostics.test.mjs
+          node tests/routing.test.mjs
+          node tests/records.test.mjs
+          node tests/undo.test.mjs
 
       - name: Real DSH load, settings UI and system prompt assembly smoke
         run: node scripts/compat/smoke.mjs

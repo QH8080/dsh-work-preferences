@@ -6,9 +6,10 @@
  *   1. install an official @deepseek-ai/dsh CLI release
  *   2. initialize a fresh profile from the shipped `web` template
  *   3. install this checkout and the CI-only assemble probe with `dsh plugin`
- *   4. boot the real Web app, open Settings, save a marker preference
+ *   4. boot the real Web app, open Settings, add a marker preference record
  *   5. ask the live host to assemble its system prompt (no paid model call)
- *   6. verify the marker is in the assembly and the self-check becomes active
+ *   6. verify the marker is in the real assembly and the v1.4 self-check stays
+ *      waiting honestly (no user message was claimed in this isolated smoke run)
  *
  * Required on PATH: dsh, pnpm, node. Playwright must be importable from the
  * repository checkout. The workflow installs both before running this file.
@@ -21,6 +22,8 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { buildPreferencesSection } from '../../prompt.js'
+import { selectRecordsInjection } from '../../records.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PROFILE = 'wp-ci'
@@ -234,8 +237,8 @@ async function main() {
   await page.waitForFunction(() => Boolean(document.body && document.body.innerText.trim().length > 0))
   await sleep(1500)
 
-  stage = 'open Settings and the work-preferences page'
-  const navButton = page.getByRole('button', { name: /工作任务偏好指令|Work task preferences/ }).first()
+  stage = 'open Settings and the task-preferences page'
+  const navButton = page.getByRole('button', { name: /^任务偏好$|^Task preferences$/ }).first()
   let settingsOpened = false
   for (const shortcut of ['Control+,', 'Control+Comma']) {
     await page.keyboard.press(shortcut).catch(() => {})
@@ -245,27 +248,29 @@ async function main() {
       break
     }
   }
-  if (!settingsOpened) throw new Error(`Settings did not expose the work-preferences entry. Page text: ${tail(await page.locator('body').innerText(), 1200)}`)
+  if (!settingsOpened) throw new Error(`Settings did not expose the task-preferences entry. Page text: ${tail(await page.locator('body').innerText(), 1200)}`)
   await navButton.click()
-  const editor = page.locator('#dsh-wp-editor')
-  await editor.waitFor({ state: 'visible', timeout: 30000 })
-  await waitForValue(() => editor.isEditable(), { timeout: 30000, interval: 200, label: 'editable preference editor' })
-  await page.locator('[data-dsh-work-preferences-history="true"]').waitFor({ state: 'visible' })
+  await page.locator('.wp14-page').waitFor({ state: 'visible', timeout: 30000 })
+  const addButton = page.getByRole('button', { name: /增加记录/ }).first()
+  await addButton.waitFor({ state: 'visible', timeout: 30000 })
 
   const initial = await readHostState(page)
   if (initial.status !== 200 || initial.json?.ok !== true) {
     throw new Error(`same-origin host API was not readable from the settings page (HTTP ${initial.status}): ${tail(initial.text, 500)}`)
   }
-  if (!Array.isArray(initial.json.history?.items) || initial.json.history.items.length !== 0) {
-    throw new Error('history must start empty in the isolated temporary profile')
+  if (initial.json.apiVersion !== 2 || !Array.isArray(initial.json.state?.records) || initial.json.state.records.length !== 0) {
+    throw new Error(`isolated profile must start with an empty records list: ${tail(initial.text, 700)}`)
   }
+  if (initial.json.undo?.available !== false) throw new Error('undo should be unavailable before the first save')
 
-  stage = 'save a marker preference through the real settings page'
+  stage = 'add a universal marker record through the real settings page'
   const marker = `DSH-WP-COMPAT-${crypto.randomBytes(8).toString('hex')}`
-  const normalized = marker.trim()
-  const expectedHash = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex')
-  await editor.fill(marker)
-  await editor.press('Control+Enter')
+  await addButton.click()
+  const addDialog = page.locator('[role="dialog"][aria-label="增加记录"]')
+  await addDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await addDialog.getByLabel('偏好标题').fill('CI marker')
+  await addDialog.getByLabel('偏好内容').fill(marker)
+  await addDialog.getByRole('button', { name: '完成并关闭' }).click()
 
   const savedState = await waitForValue(async () => {
     const state = await readHostState(page)
@@ -273,29 +278,58 @@ async function main() {
     if (
       state.status === 200 &&
       body?.ok === true &&
-      body.selfCheck?.currentHash === expectedHash &&
-      body.selfCheck?.state === 'waiting' &&
-      body.history?.items?.some((item) => item.text === marker && item.action === 'save')
+      body.apiVersion === 2 &&
+      body.state?.records?.length === 1 &&
+      body.state.records[0]?.content === marker &&
+      body.state.records[0]?.mode === 'universal'
     ) return body
     return null
-  }, { timeout: 30000, interval: 500, label: 'saved history snapshot and waiting self-check' })
-  if (savedState.history.items[0].chars !== normalized.length) {
-    throw new Error(`saved snapshot length mismatch: ${savedState.history.items[0].chars} !== ${normalized.length}`)
-  }
+  }, { timeout: 30000, interval: 500, label: 'auto-saved universal marker record' })
 
-  stage = 'verify waiting state and snapshot in the rendered UI'
-  await waitForValue(async () => (await page.locator('.dsh-wp-checkState--warn').count()) > 0, {
-    timeout: 15000,
-    interval: 400,
-    label: 'yellow waiting self-check in the UI',
-  })
+  const selection = selectRecordsInjection(savedState.state, '')
+  if (selection.injectedText.length === 0) throw new Error('the universal marker record must produce an injected preference text')
+  const expectedSection = buildPreferencesSection(selection.injectedText)
+  const expectedHash = crypto.createHash('sha256').update(expectedSection, 'utf8').digest('hex')
+
+  const waitingState = await waitForValue(async () => {
+    const state = await readHostState(page)
+    const body = state.json
+    if (
+      state.status === 200 &&
+      body?.ok === true &&
+      body.check?.state === 'waiting' &&
+      body.check?.stateReason === 'no-request' &&
+      body.check?.hasUserPrompt === false &&
+      body.check?.lastRead === null &&
+      body.check?.currentHash === expectedHash &&
+      body.check?.chars === selection.injectedChars &&
+      body.check?.ruleCount === 1 &&
+      body.check?.universalCount === 1 &&
+      body.undo?.available === true
+    ) return body
+    return null
+  }, { timeout: 30000, interval: 500, label: 'honest waiting self-check and available undo after auto-save' })
+
+  stage = 'verify auto-save and waiting state are rendered in the v1.4 UI'
   await waitForValue(async () => {
-    try {
-      return (await page.locator('[data-dsh-work-preferences-history="true"]').innerText()).includes(marker)
-    } catch {
-      return false
-    }
-  }, { timeout: 15000, interval: 400, label: 'history snapshot snippet in the UI' })
+    const check = page.locator('.wp14-check')
+    if ((await check.count()) === 0) return false
+    return /等待生效/.test(await check.innerText())
+  }, { timeout: 15000, interval: 400, label: 'rendered waiting self-check after auto-save' })
+  await waitForValue(async () => {
+    const alert = page.locator('[role="status"]')
+    if ((await alert.count()) === 0) return false
+    return /已自动保存/.test(await alert.innerText())
+  }, { timeout: 15000, interval: 300, label: 'rendered auto-save confirmation' })
+  const recordToggle = page.locator('.wp14-recToggle').first()
+  if ((await recordToggle.count()) > 0 && (await page.locator('textarea[aria-label="偏好正文"]').count()) === 0) {
+    await recordToggle.click()
+  }
+  await waitForValue(async () => {
+    const boxes = page.locator('textarea[aria-label="偏好正文"]')
+    if ((await boxes.count()) === 0) return false
+    return (await boxes.first().inputValue()) === marker
+  }, { timeout: 15000, interval: 300, label: 'marker record content rendered in editable record card' })
 
   stage = 'assemble the live system prompt and verify the marker'
   const probe = await page.evaluate(async (value) => {
@@ -317,25 +351,32 @@ async function main() {
     throw new Error(`systemPrompt.assemble probe did not find the marker (HTTP ${probe.status}): ${tail(probe.text, 700)}`)
   }
 
-  const activeState = await waitForValue(async () => {
+  // This smoke run never claims a user-authored message for an agent. The
+  // contextless diagnostic assembly above is real, but it is deliberately not
+  // counted as "the next model request read your saved preference". The new
+  // self-check must therefore remain honestly waiting with no lastRead record.
+  const finalState = await waitForValue(async () => {
     const state = await readHostState(page)
     const body = state.json
     if (
       state.status === 200 &&
       body?.ok === true &&
-      body.selfCheck?.state === 'active' &&
-      body.selfCheck?.lastRead?.hash === expectedHash &&
-      body.selfCheck?.lastRead?.chars === normalized.length
+      body.check?.state === 'waiting' &&
+      body.check?.stateReason === 'no-request' &&
+      body.check?.hasUserPrompt === false &&
+      body.check?.lastRead === null &&
+      body.check?.currentHash === expectedHash &&
+      body.check?.chars === selection.injectedChars
     ) return body
     return null
-  }, { timeout: 20000, interval: 300, label: 'green active self-check after real assembly' })
+  }, { timeout: 20000, interval: 300, label: 'honest waiting self-check without a claimed user message' })
 
-  stage = 'verify the active state in the rendered UI'
-  await waitForValue(async () => (await page.locator('.dsh-wp-checkState--success').count()) > 0, {
-    timeout: 15000,
-    interval: 400,
-    label: 'green active self-check in the UI',
-  })
+  stage = 'verify the waiting state stays rendered after the contextless probe'
+  await waitForValue(async () => {
+    const check = page.locator('.wp14-check')
+    if ((await check.count()) === 0) return false
+    return /等待生效/.test(await check.innerText())
+  }, { timeout: 15000, interval: 400, label: 'rendered waiting self-check after the contextless probe' })
   if (pageErrors.length > 0) throw new Error(`Web UI raised page errors: ${pageErrors.join(' | ')}`)
 
   console.log(JSON.stringify({
@@ -343,10 +384,10 @@ async function main() {
     dshVersion: DSH_VERSION_UNDER_TEST || 'installed by workflow',
     markerMatchedInAssembly: probe.json.markerMatched,
     sectionNameFound: probe.json.sectionNameFound,
-    selfCheckAfterSave: 'waiting',
-    selfCheckAfterAssembly: activeState.selfCheck.state,
-    historySnapshots: activeState.history.items.length,
-    preferenceChars: normalized.length,
+    selfCheckAfterSave: waitingState.check.state,
+    selfCheckAfterContextlessAssembly: finalState.check.state,
+    records: finalState.state.records.length,
+    injectedChars: finalState.check.chars,
   }, null, 2))
 }
 

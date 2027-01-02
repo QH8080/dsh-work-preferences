@@ -47,10 +47,20 @@ for (const entry of pkg.files || []) {
   check(exists(entry), `files entry is missing: ${entry}`)
 }
 for (const required of [
+  'routing.js',
   'history.js',
   'diagnostics.js',
+  'records.js',
+  'undo.js',
+  'prompt.js',
+  'config.js',
+  'client.js',
+  'tests/routing.test.mjs',
   'tests/history.test.mjs',
   'tests/diagnostics.test.mjs',
+  'tests/records.test.mjs',
+  'tests/undo.test.mjs',
+  'tests/prompt.test.mjs',
   'scripts/ci/validate-package.mjs',
   'scripts/compat/resolve-versions.mjs',
   'scripts/compat/smoke.mjs',
@@ -60,9 +70,11 @@ for (const required of [
   '.github/workflows/dsh-compat.yml',
   'README.md',
 ]) {
-  check(exists(required), `required v1.2.0 file is missing: ${required}`)
+  check(exists(required), `required v1.7.0 file is missing: ${required}`)
 }
-check((pkg.files || []).includes('history.js') && (pkg.files || []).includes('diagnostics.js'), 'new runtime modules must be published in files')
+for (const runtimeFile of ['routing.js', 'history.js', 'diagnostics.js', 'records.js', 'undo.js', 'prompt.js', 'config.js', 'client.js']) {
+  check((pkg.files || []).includes(runtimeFile), `runtime module must be published in files: ${runtimeFile}`)
+}
 check(!String(pkg.scripts?.prepare || '').trim(), 'plugin must not need a prepare/build step when linked')
 
 if (failures.length > 0) {

@@ -18,7 +18,7 @@ test('empty or whitespace-only preferences produce no prompt section', () => {
 test('saved preferences are preserved inside a labelled section', () => {
   const text = '回答先给结论。\n\n避免客套话。\n使用中文。'
   const section = buildPreferencesSection(text)
-  assert.match(section, /^## 用户的工作任务偏好指令/m)
+  assert.match(section, /^## 任务偏好/m)
   assert.match(section, /<work_preferences>\n[\s\S]*\n<\/work_preferences>$/)
   assert.ok(section.includes(text), 'inner text must be preserved verbatim')
   assert.ok(section.includes('当前对话中的明确要求'))

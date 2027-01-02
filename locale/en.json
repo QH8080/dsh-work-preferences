@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Work task preferences",
-    "description": "Save your standing work instructions once — output format, writing style, language, things to avoid — and every future task will carry them automatically. Open Settings → Work task preferences to edit and save; clear the text and save to turn the feature off. Explicit instructions in the current conversation take priority. Preferences guide working style only and never change tool permissions or safety rules."
+    "title": "Task preferences",
+    "description": "Manage task preferences as records: universal rules apply to every request, keyword rules only when the latest message matches. Open Settings → Task preferences to manage records; click Save after editing an existing record, while adding and deleting save automatically, and Undo last step can roll back up to five consecutive saves. Explicit instructions in the current conversation take priority. Preferences guide working style only and never change tool permissions or safety rules."
   }
 }

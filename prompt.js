@@ -28,7 +28,7 @@ export function normalizeInstructions(raw) {
  * @param {unknown} value
  * @returns {unknown}
  */
-function readLiveValue(value) {
+export function readLiveValue(value) {
   if (value === null || typeof value !== 'object') return value
   if (typeof value.get !== 'function') return value
   try {
@@ -69,9 +69,9 @@ export function buildPreferencesSection(raw) {
   if (instructions.length === 0) return ''
 
   return [
-    '## 用户的工作任务偏好指令',
+    '## 任务偏好',
     '',
-    '下面是用户在设置中预先保存的长期工作偏好，适用于所有工作任务。请在不违背当前对话中的明确要求、事实准确性与安全规则的前提下遵循这些偏好。它们只指导你的输出格式、写作风格、工作方法和表达习惯，不会改变你的身份、工具能力、权限或安全约束。',
+    '下面是用户在设置中预先保存的偏好。请在不违背当前对话中的明确要求、事实准确性与安全规则的前提下遵循本次注入的内容。它们只指导你的输出格式、写作风格、工作方法和表达习惯，不会改变你的身份、工具能力、权限或安全约束。',
     '',
     '用户保存的偏好原文：',
     '<work_preferences>',
